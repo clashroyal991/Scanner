@@ -53,7 +53,7 @@
     <button class="x" onclick="selesai()" title="Tutup">✕</button>
   </header>
 
-  <div class="cam"><div id="reader"></div><div class="flash" id="flash"></div><div class="msg hide" id="camMsg"></div></div>
+  <div class="cam" onclick="fokusUlang()" title="Ketuk untuk fokus ulang"><div id="reader"></div><div class="flash" id="flash"></div><div class="msg hide" id="camMsg"></div></div>
 
   <div class="tools">
     <button id="bTorch" class="hide" onclick="torch()">🔦 Senter</button>
@@ -69,15 +69,19 @@
   <div class="list" id="list"></div>
   <button class="big hide" id="bKirimSemua" onclick="kirimSemuaLewatLink()">Kirim hasil scan ke aplikasi</button>
   <button class="big sec" onclick="selesai()">Selesai &amp; kembali ke aplikasi</button>
-  <p class="tip" id="tip">Tips: jarak 10–25 cm, barcode garis diposisikan mendatar memenuhi kotak, nyalakan senter bila gelap. Di laptop, dekatkan label ke webcam lalu tahan 1–2 detik.</p>
+  <p class="tip" id="tip">Tips: jarak 10–25 cm, barcode garis diposisikan mendatar memenuhi kotak, nyalakan senter bila gelap. Gambar buram? <b>Ketuk gambar kamera</b> untuk fokus ulang. Di laptop, dekatkan label ke webcam lalu tahan 1–2 detik.</p>
 </div>
 
 <script>
   // ---------- parameter ----------
   const P = new URLSearchParams(location.search);
   const MODE = (P.get('mode') || 'lookup').replace(/[^\w]/g, '');          // lookup | opname | fNoAsset | fSn | fImei | fImei2
-  const APP = (function(){ const a = P.get('app') || ''; return /^https:\/\/script\.google\.com\/(a\/[^\/]+\/)?macros\/s\/[\w-]+\/(exec|dev)$/.test(a) ? a : ''; })();
+  const APP = (function(){ const a = P.get('app') || ''; return /^https:\/\/script\.google\.com\/(?:a\/macros\/[^\/]+\/s|(?:a\/[^\/]+\/)?macros\/s)\/[\w-]+\/(exec|dev)$/.test(a) ? a : ''; })();
   const LOK = P.get('lok') || '';
+  // v3.8.1: konteks form (edit aset lama / mode form) dibawa kembali bila hasil dikirim lewat link
+  const EDIT = (P.get('edit') || '').slice(0, 120);
+  const FM = /^(baru|lama)$/.test(P.get('fm') || '') ? P.get('fm') : '';
+  function ctxQs(){ return (EDIT ? '&edit=' + encodeURIComponent(EDIT) : '') + (FM ? '&fm=' + FM : ''); }
   const TERUS = MODE === 'opname';
   const OPENER = (function(){ try { return window.opener && !window.opener.closed ? window.opener : null; } catch(e) { return null; } })();
   const TERKUMPUL = [];          // untuk mode tanpa tab aplikasi (dikirim lewat link)
@@ -133,7 +137,7 @@
       return;
     }
     bunyi('ok'); kedip('ok'); info('ok', code.split('\n')[0], 'Membuka aplikasi…');
-    stop().then(function(){ location.href = APP + '?v=scan&f=' + encodeURIComponent(MODE) + '&code=' + encodeURIComponent(code); });
+    stop().then(function(){ location.href = APP + '?v=scan&f=' + encodeURIComponent(MODE) + '&code=' + encodeURIComponent(code) + ctxQs(); });
   }
   function kirimSemuaLewatLink(){
     if (!TERKUMPUL.length || !APP) return;
@@ -142,7 +146,7 @@
   function kirimManual(){ const i = document.getElementById('manual'); const v = i.value.trim(); if (!v) return; i.value = ''; terakhir = { t: v, at: Date.now(), seen: Date.now() }; kirim(v, 'manual'); }
   function selesai(){
     if (TERKUMPUL.length && APP && confirm('Kirim ' + TERKUMPUL.length + ' hasil scan ke aplikasi sebelum menutup?')) return kirimSemuaLewatLink();
-    stop().then(function(){ window.close(); if (APP && !OPENER) location.href = APP + (TERUS ? '?v=opname' : ''); else info('', 'Scanner ditutup', 'Silakan kembali ke tab aplikasi.'); });
+    stop().then(function(){ window.close(); if (APP && !OPENER) location.href = APP + (TERUS ? '?v=opname' : /^f/.test(MODE) ? '?v=scan&f=' + encodeURIComponent(MODE) + ctxQs() : ''); else info('', 'Scanner ditutup', 'Silakan kembali ke tab aplikasi.'); });
   }
   // balasan dari aplikasi (hasil stock opname)
   window.addEventListener('message', function(ev){
@@ -182,9 +186,9 @@
     try {
       await scanner.start(target, Object.assign(cfg, { videoConstraints: cam ? { deviceId: { exact: cam }, width: { ideal: 1920 }, height: { ideal: 1080 }, focusMode: 'continuous' }
                                                                          : { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, focusMode: 'continuous' } }), onScan, function(){});
-      msg.classList.add('hide'); siapkanAlat();
+      msg.classList.add('hide'); siapkanAlat(); aturFokus(); nativeStart();
     } catch(e) {
-      try { await scanner.start(target, { fps: 12, qrbox: box }, onScan, function(){}); msg.classList.add('hide'); siapkanAlat(); return; } catch(e2) {}
+      try { await scanner.start(target, { fps: 12, qrbox: box }, onScan, function(){}); msg.classList.add('hide'); siapkanAlat(); aturFokus(); nativeStart(); return; } catch(e2) {}
       msg.classList.remove('hide');
       const n = String(e && (e.name || e.message || e));
       msg.innerHTML = /NotAllowed|Permission|denied/i.test(n)
@@ -194,7 +198,56 @@
         : '📷 Kamera tidak dapat dibuka: ' + esc(n);
     }
   }
-  async function stop(){ try { if (scanner && scanner.isScanning) await scanner.stop(); } catch(e) {} try { scanner && scanner.clear(); } catch(e) {} }
+  async function stop(){ nativeStop(); try { if (scanner && scanner.isScanning) await scanner.stop(); } catch(e) {} try { scanner && scanner.clear(); } catch(e) {} }
+
+  // ---------- v3.8.1: pembaca native resolusi penuh (Android Chrome) ----------
+  // html5-qrcode hanya membaca area kotak yang diperkecil, sehingga barcode garis kecil (Code 39/128) sering
+  // gagal live tapi berhasil lewat Foto. Loop ini membaca frame video PENUH dengan BarcodeDetector bawaan HP.
+  let nativeTok = 0, nativeDet = null;
+  function nativeStop(){ nativeTok++; }
+  async function nativeStart(){
+    if (!('BarcodeDetector' in window)) return;
+    const tok = ++nativeTok;
+    try {
+      if (!nativeDet) {
+        let fmts = [];
+        try { fmts = await BarcodeDetector.getSupportedFormats(); } catch(e) {}
+        nativeDet = fmts && fmts.length ? new BarcodeDetector({ formats: fmts }) : new BarcodeDetector();
+      }
+    } catch(e) { return; }
+    const loop = async function(){
+      if (tok !== nativeTok) return;
+      const v = document.querySelector('#reader video');
+      if (v && v.readyState >= 2 && v.videoWidth) {
+        try {
+          const r = await nativeDet.detect(v);
+          if (tok !== nativeTok) return;
+          const hit = (r || []).filter(function(x){ return x && x.rawValue; })[0];
+          if (hit) onScan(hit.rawValue, { result: { format: { formatName: String(hit.format || '').toUpperCase() } } });
+        } catch(e) {}
+      }
+      setTimeout(loop, 120);
+    };
+    loop();
+  }
+  function trackVideo(){ const v = document.querySelector('#reader video'); const s = v && v.srcObject; return s && s.getVideoTracks ? s.getVideoTracks()[0] : null; }
+  async function aturFokus(){
+    const t = trackVideo(); if (!t) return;
+    try {
+      const c = t.getCapabilities ? t.getCapabilities() : {};
+      if (c.focusMode && c.focusMode.indexOf('continuous') >= 0) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    } catch(e) {}
+  }
+  // ketuk gambar kamera = fokus ulang
+  async function fokusUlang(){
+    const t = trackVideo(); if (!t) return;
+    try {
+      const c = t.getCapabilities ? t.getCapabilities() : {};
+      if (c.focusMode && c.focusMode.indexOf('single-shot') >= 0) { await t.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] }); setTimeout(aturFokus, 1200); }
+      else await aturFokus();
+      info('', 'Memfokuskan…', 'Tahan HP diam 1–2 detik, jarak 10–20 cm dari label');
+    } catch(e) {}
+  }
   function siapkanAlat(){
     try {
       const cap = scanner.getRunningTrackCameraCapabilities ? scanner.getRunningTrackCameraCapabilities() : null;
